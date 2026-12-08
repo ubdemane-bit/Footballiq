@@ -168,6 +168,14 @@ class FootballViewModel(
     )
   }.flowOn(Dispatchers.Default)
 
+  val activeModel: StateFlow<FootballIqModel?> = activeModelFlow
+    .map { it.model }
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+      initialValue = null,
+    )
+
   val dashboardState: StateFlow<ModelDashboardState> = combine(
     activeModelFlow,
     _selectedHome,

@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.engine.FixtureOcrParser
 import com.example.engine.ScannedFixture
@@ -94,6 +95,9 @@ fun CameraScannerPreview(
     val lastAnalyzedMs = AtomicLong(0L)
     val isFrameInFlight = AtomicBoolean(false)
     var disposed = false
+    var activePreview: Preview? = null
+    var activeAnalysis: ImageAnalysis? = null
+    var hasBoundCamera = false
 
     cameraProviderFuture.addListener(
       {
@@ -126,6 +130,7 @@ fun CameraScannerPreview(
           val preview = Preview.Builder().build().also {
             it.surfaceProvider = previewView.surfaceProvider
           }
+          activePreview = preview
 
           val imageCapture = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
@@ -134,10 +139,12 @@ fun CameraScannerPreview(
           val imageAnalysis = ImageAnalysis.Builder()
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .build()
+          activeAnalysis = imageAnalysis
 
           imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
             val now = System.currentTimeMillis()
-            if (disposed || !latestAutoScan || now - lastAnalyzedMs.get() < 650L || !isFrameInFlight.compareAndSet(false, true)) {
+            val isStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            if (disposed || !isStarted || !latestAutoScan || now - lastAnalyzedMs.get() < 650L || !isFrameInFlight.compareAndSet(false, true)) {
               imageProxy.close()
               return@setAnalyzer
             }
@@ -207,6 +214,7 @@ fun CameraScannerPreview(
               )
             }
           }
+          hasBoundCamera = true
 
           latestOnCameraBound(
             BoundCameraHandle(
@@ -227,11 +235,10 @@ fun CameraScannerPreview(
 
     onDispose {
       disposed = true
-      try {
-        if (cameraProviderFuture.isDone) {
-          cameraProviderFuture.get().unbindAll()
-        }
-      } catch (_: Exception) {
+      activeAnalysis?.clearAnalyzer()
+      activePreview?.surfaceProvider = null
+      if (hasBoundCamera && cameraProviderFuture.isDone) {
+        runCatching { cameraProviderFuture.get().unbindAll() }
       }
       analysisExecutor.shutdown()
     }
@@ -407,4 +414,16 @@ fun createTempCameraScanUri(context: Context): Uri {
   val dir = File(context.cacheDir, "camera_scans").apply { mkdirs() }
   val file = File(dir, "fixture_scan_${System.currentTimeMillis()}.jpg")
   return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+}
+
+fun unbindCameraProvider(context: Context, onUnbound: () -> Unit) {
+  val future = ProcessCameraProvider.getInstance(context)
+  val mainExecutor = ContextCompat.getMainExecutor(context)
+  future.addListener(
+    {
+      runCatching { future.get().unbindAll() }
+      onUnbound()
+    },
+    mainExecutor,
+  )
 }

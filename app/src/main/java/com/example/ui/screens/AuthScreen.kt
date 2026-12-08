@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -53,7 +52,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -61,6 +59,7 @@ import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.onGoogleSignInClicked
+import com.example.ui.components.AsyncResourceHeroImage
 
 @Composable
 fun AuthScreen(onAuthSuccess: () -> Unit) {
@@ -104,8 +103,8 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
           .clip(RoundedCornerShape(24.dp))
           .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(24.dp)),
       ) {
-        Image(
-          painter = painterResource(id = R.drawable.img_pitch_hero),
+        AsyncResourceHeroImage(
+          resId = R.drawable.img_pitch_hero,
           contentDescription = "Tactical pitch probability analytics banner",
           modifier = Modifier.fillMaxSize(),
           contentScale = ContentScale.Crop,

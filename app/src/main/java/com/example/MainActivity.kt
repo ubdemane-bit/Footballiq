@@ -80,7 +80,6 @@ import com.example.data.model.PredictionRecordDoc
 import com.example.data.model.UiState
 import com.example.data.remote.FootballApiService
 import com.example.data.repository.FootballRepository
-import com.example.engine.SeasonFilter
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BacktestScreen
 import com.example.ui.screens.MatchesScreen
@@ -89,7 +88,6 @@ import com.example.ui.screens.PredictionHistoryScreen
 import com.example.ui.screens.ScanMatchScreen
 import com.example.ui.theme.FootballIqTheme
 import com.example.ui.viewmodel.FootballViewModel
-import com.example.ui.viewmodel.SeasonScope
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -161,6 +159,7 @@ fun MainFeatureShell(
   val matchesState by viewModel.matchesState.collectAsStateWithLifecycle()
   val ledgerState by viewModel.ledgerState.collectAsStateWithLifecycle()
   val dashboard by viewModel.dashboardState.collectAsStateWithLifecycle()
+  val activeModel by viewModel.activeModel.collectAsStateWithLifecycle()
   val warmupMatches by viewModel.warmupMatches.collectAsStateWithLifecycle()
   val backtestSummary by viewModel.backtestSummary.collectAsStateWithLifecycle()
   val isBacktesting by viewModel.isBacktesting.collectAsStateWithLifecycle()
@@ -374,17 +373,11 @@ fun MainFeatureShell(
                   is UiState.Loading -> CenteredLoading()
                   is UiState.Error -> ErrorBanner(ms.message)
                   is UiState.Success -> {
-                    val scanInputs = remember(matchesList, dashboard.seasonScope) {
-                      val all = matchesList.map { it.toMatchInput() }
-                      if (dashboard.seasonScope == SeasonScope.SEASON_26_27) {
-                        SeasonFilter.filterSeason2627(all)
-                      } else {
-                        all
-                      }
-                    }
                     ScanMatchScreen(
-                      matches = scanInputs,
+                      model = activeModel,
                       knownTeams = dashboard.teams,
+                      recentWindow = dashboard.recentGamesWindow,
+                      isScreenActive = activeTab == AppTab.SCAN,
                       isBusy = isBusy,
                       onLoadSampleSeason = viewModel::loadSampleSeason,
                       onOpenFullPrediction = { home, away ->

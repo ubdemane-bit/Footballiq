@@ -5,7 +5,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -64,7 +63,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,6 +74,7 @@ import com.example.engine.MathUtils
 import com.example.engine.PredictionOutcome
 import com.example.engine.PredictionRecordBuilder
 import com.example.engine.TeamRatingSnapshot
+import com.example.ui.components.AsyncResourceHeroImage
 import com.example.ui.components.ConfidenceBadge
 import com.example.ui.components.EmptyDatasetCard
 import com.example.ui.components.FormPillsRow
@@ -180,8 +179,8 @@ fun PredictScreen(
         .clip(RoundedCornerShape(18.dp))
         .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp)),
     ) {
-      Image(
-        painter = painterResource(id = R.drawable.img_pitch_hero),
+      AsyncResourceHeroImage(
+        resId = R.drawable.img_pitch_hero,
         contentDescription = "Football pitch analytics header",
         modifier = Modifier.fillMaxSize(),
         contentScale = ContentScale.Crop,

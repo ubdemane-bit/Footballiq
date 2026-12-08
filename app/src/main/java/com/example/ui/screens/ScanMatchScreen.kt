@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -72,7 +73,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.engine.FootballIqModel
-import com.example.engine.MatchInput
 import com.example.engine.MathUtils
 import com.example.engine.PredictionOutcome
 import com.example.engine.ScannedFixture
@@ -84,6 +84,7 @@ import com.example.ui.components.ScannerReticleOverlay
 import com.example.ui.components.captureAndScanFrame
 import com.example.ui.components.createTempCameraScanUri
 import com.example.ui.components.runOcrOnUri
+import com.example.ui.components.unbindCameraProvider
 import com.example.ui.theme.MonoMetricLarge
 import com.example.ui.theme.MonoMetricMedium
 import com.example.ui.theme.MonoMetricSmall
@@ -92,8 +93,10 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 
 @Composable
 fun ScanMatchScreen(
-  matches: List<MatchInput>,
+  model: FootballIqModel?,
   knownTeams: List<String>,
+  recentWindow: Int,
+  isScreenActive: Boolean,
   isBusy: Boolean,
   onLoadSampleSeason: () -> Unit,
   onOpenFullPrediction: (home: String, away: String) -> Unit,
@@ -120,12 +123,6 @@ fun ScanMatchScreen(
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
-  val permissionLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.RequestPermission(),
-  ) { granted ->
-    hasCameraPermission = granted
-  }
-
   val recognizer = remember {
     TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
   }
@@ -143,6 +140,8 @@ fun ScanMatchScreen(
   var cameraRetryNonce by remember { mutableIntStateOf(0) }
   var boundHandle by remember { mutableStateOf<BoundCameraHandle?>(null) }
   var pendingSystemCameraUri by remember { mutableStateOf<Uri?>(null) }
+  var isSystemCameraActive by remember { mutableStateOf(false) }
+  var pendingSystemCameraAfterPermission by remember { mutableStateOf(false) }
 
   val handleOcrUriResult: (Uri?) -> Unit = { uri ->
     if (uri != null) {
@@ -180,6 +179,7 @@ fun ScanMatchScreen(
   val systemCameraLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.TakePicture(),
   ) { success: Boolean ->
+    isSystemCameraActive = false
     val uri = pendingSystemCameraUri
     pendingSystemCameraUri = null
     if (success && uri != null) {
@@ -187,24 +187,59 @@ fun ScanMatchScreen(
     }
   }
 
-  val launchSystemCamera: () -> Unit = {
-    runCatching { createTempCameraScanUri(context) }
-      .onSuccess { uri ->
+  val launchSystemCameraDirect: () -> Unit = {
+    scanError = null
+    torchEnabled = false
+    boundHandle = null
+    isSystemCameraActive = true
+    unbindCameraProvider(context) {
+      runCatching {
+        val uri = createTempCameraScanUri(context)
         pendingSystemCameraUri = uri
         systemCameraLauncher.launch(uri)
+      }.onFailure { err ->
+        isSystemCameraActive = false
+        pendingSystemCameraUri = null
+        scanError = when (err) {
+          is SecurityException -> "Camera permission is required to open the system camera. Enable permission or pick a screenshot below."
+          is ActivityNotFoundException -> "No system camera app found on this device. Use 'From Photo' below."
+          else -> err.localizedMessage ?: "Unable to launch system camera."
+        }
       }
-      .onFailure { err ->
-        scanError = err.localizedMessage ?: "Unable to launch system camera."
-      }
+    }
   }
 
-  val model = remember(matches) {
-    if (matches.isNotEmpty()) FootballIqModel(matches) else null
+  val permissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    hasCameraPermission = granted
+    if (granted && pendingSystemCameraAfterPermission) {
+      pendingSystemCameraAfterPermission = false
+      launchSystemCameraDirect()
+    } else {
+      pendingSystemCameraAfterPermission = false
+      if (!granted) {
+        scanError = "Camera permission is required to open the camera. You can still scan a screenshot using 'Scan Fixture Screenshot' below."
+      }
+    }
   }
 
-  val livePrediction = remember(scannedFixture, model) {
+  val launchSystemCamera: () -> Unit = {
+    val grantedNow = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+      PackageManager.PERMISSION_GRANTED
+    hasCameraPermission = grantedNow
+    if (grantedNow) {
+      launchSystemCameraDirect()
+    } else {
+      pendingSystemCameraAfterPermission = true
+      scanError = null
+      permissionLauncher.launch(Manifest.permission.CAMERA)
+    }
+  }
+
+  val livePrediction = remember(scannedFixture, model, recentWindow) {
     val fix = scannedFixture ?: return@remember null
-    model?.predict(fix.homeTeam, fix.awayTeam)
+    model?.predict(fix.homeTeam, fix.awayTeam, recentWindow = recentWindow)
       ?: PredictionOutcome.InsufficientData(
         home = fix.homeTeam,
         away = fix.awayTeam,
@@ -324,31 +359,33 @@ fun ScanMatchScreen(
               .clip(RoundedCornerShape(16.dp))
               .background(Color.Black),
           ) {
-            CameraScannerPreview(
-              recognizer = recognizer,
-              knownTeams = knownTeams,
-              isAutoScanActive = isLiveAutoScan && scannedFixture == null,
-              preferBackCamera = preferBackCamera,
-              retryNonce = cameraRetryNonce,
-              onCameraBound = { handle ->
-                boundHandle = handle
-                scanError = null
-              },
-              onLiveTextDetected = { rawText ->
-                if (rawText.isNotBlank()) {
-                  lastOcrPreview = rawText.take(140)
-                }
-              },
-              onFixtureDetected = { fixture ->
-                scannedFixture = fixture
-                scanError = null
-                isLiveAutoScan = false
-              },
-              onCameraError = { msg ->
-                boundHandle = null
-                scanError = msg
-              },
-            )
+            if (isScreenActive && !isSystemCameraActive) {
+              CameraScannerPreview(
+                recognizer = recognizer,
+                knownTeams = knownTeams,
+                isAutoScanActive = isLiveAutoScan && scannedFixture == null,
+                preferBackCamera = preferBackCamera,
+                retryNonce = cameraRetryNonce,
+                onCameraBound = { handle ->
+                  boundHandle = handle
+                  scanError = null
+                },
+                onLiveTextDetected = { rawText ->
+                  if (rawText.isNotBlank()) {
+                    lastOcrPreview = rawText.take(140)
+                  }
+                },
+                onFixtureDetected = { fixture ->
+                  scannedFixture = fixture
+                  scanError = null
+                  isLiveAutoScan = false
+                },
+                onCameraError = { msg ->
+                  boundHandle = null
+                  scanError = msg
+                },
+              )
+            }
 
             ScannerReticleOverlay(
               isLocked = scannedFixture != null,
