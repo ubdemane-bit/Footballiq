@@ -1,18 +1,22 @@
 package com.example.ui.components
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
+import android.view.MotionEvent
+import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ExperimentalGetImage
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.ImageCapture
-import androidx.camera.core.ImageCaptureException
-import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.LinearEasing
@@ -36,15 +40,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.engine.FixtureOcrParser
 import com.example.engine.ScannedFixture
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognizer
-import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -52,12 +55,12 @@ private const val TAG = "CameraScanner"
 
 data class BoundCameraHandle(
   val camera: Camera,
-  val imageCapture: ImageCapture?,
   val previewView: PreviewView,
   val hasMultipleCameras: Boolean,
   val activeLensFacing: Int,
 )
 
+@SuppressLint("ClickableViewAccessibility")
 @OptIn(ExperimentalGetImage::class)
 @Composable
 fun CameraScannerPreview(
@@ -75,7 +78,11 @@ fun CameraScannerPreview(
   val lifecycleOwner = LocalLifecycleOwner.current
   val previewView = remember {
     PreviewView(context).apply {
-      // TextureView (COMPATIBLE) prevents black/clipped surfaces inside Compose cards & emulators.
+      layoutParams = ViewGroup.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.MATCH_PARENT,
+      )
+      // TextureView (COMPATIBLE) renders cleanly inside Compose cards and emulators.
       implementationMode = PreviewView.ImplementationMode.COMPATIBLE
       scaleType = PreviewView.ScaleType.FILL_CENTER
     }
@@ -101,7 +108,9 @@ fun CameraScannerPreview(
 
     cameraProviderFuture.addListener(
       {
-        if (disposed) return@addListener
+        if (disposed || lifecycleOwner.lifecycle.currentState == Lifecycle.State.DESTROYED) {
+          return@addListener
+        }
         try {
           val cameraProvider = cameraProviderFuture.get()
           val hasBack = runCatching {
@@ -121,22 +130,26 @@ fun CameraScannerPreview(
               if (firstInfo != null) {
                 firstInfo.cameraSelector to firstInfo.lensFacing
               } else {
-                latestOnError("No camera hardware detected. Use System Camera or From Photo below.")
+                latestOnError("No camera hardware detected. Use From Photo or Paste Match below.")
                 return@addListener
               }
             }
           }
 
-          val preview = Preview.Builder().build().also {
-            it.surfaceProvider = previewView.surfaceProvider
-          }
-          activePreview = preview
-
-          val imageCapture = ImageCapture.Builder()
-            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+          val resolutionSelector = ResolutionSelector.Builder()
+            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
             .build()
 
+          val preview = Preview.Builder()
+            .setResolutionSelector(resolutionSelector)
+            .build()
+            .also {
+              it.surfaceProvider = previewView.surfaceProvider
+            }
+          activePreview = preview
+
           val imageAnalysis = ImageAnalysis.Builder()
+            .setResolutionSelector(resolutionSelector)
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .build()
           activeAnalysis = imageAnalysis
@@ -184,42 +197,39 @@ fun CameraScannerPreview(
           }
 
           cameraProvider.unbindAll()
-          var boundCapture: ImageCapture? = imageCapture
           val camera = try {
             cameraProvider.bindToLifecycle(
               lifecycleOwner,
               selector,
               preview,
-              imageCapture,
               imageAnalysis,
             )
-          } catch (comboError: IllegalArgumentException) {
-            Log.w(TAG, "3-stream binding unsupported; retrying Preview + ImageAnalysis", comboError)
-            boundCapture = null
+          } catch (twoStreamError: IllegalArgumentException) {
+            Log.w(TAG, "2-stream binding unsupported; retrying Preview only", twoStreamError)
             cameraProvider.unbindAll()
-            try {
-              cameraProvider.bindToLifecycle(
-                lifecycleOwner,
-                selector,
-                preview,
-                imageAnalysis,
-              )
-            } catch (twoStreamError: IllegalArgumentException) {
-              Log.w(TAG, "2-stream binding unsupported; retrying Preview only", twoStreamError)
-              cameraProvider.unbindAll()
-              cameraProvider.bindToLifecycle(
-                lifecycleOwner,
-                selector,
-                preview,
-              )
-            }
+            cameraProvider.bindToLifecycle(
+              lifecycleOwner,
+              selector,
+              preview,
+            )
           }
           hasBoundCamera = true
+
+          // Tap-to-focus inside viewfinder
+          previewView.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_UP) {
+              val point = previewView.meteringPointFactory.createPoint(event.x, event.y)
+              val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF)
+                .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                .build()
+              camera.cameraControl.startFocusAndMetering(action)
+            }
+            true
+          }
 
           latestOnCameraBound(
             BoundCameraHandle(
               camera = camera,
-              imageCapture = boundCapture,
               previewView = previewView,
               hasMultipleCameras = hasBack && hasFront,
               activeLensFacing = resolvedLens,
@@ -227,7 +237,7 @@ fun CameraScannerPreview(
           )
         } catch (e: Exception) {
           Log.e(TAG, "Failed to bind CameraX use cases", e)
-          latestOnError(e.localizedMessage ?: "Camera preview unavailable. Try Retry, System Camera, or From Photo.")
+          latestOnError(e.localizedMessage ?: "Camera preview unavailable. Try Restart Camera or From Photo.")
         }
       },
       mainExecutor,
@@ -235,6 +245,7 @@ fun CameraScannerPreview(
 
     onDispose {
       disposed = true
+      previewView.setOnTouchListener(null)
       activeAnalysis?.clearAnalyzer()
       activePreview?.surfaceProvider = null
       if (hasBoundCamera && cameraProviderFuture.isDone) {
@@ -300,9 +311,7 @@ fun ScannerReticleOverlay(
   }
 }
 
-@OptIn(ExperimentalGetImage::class)
 fun captureAndScanFrame(
-  context: Context,
   handle: BoundCameraHandle?,
   recognizer: TextRecognizer,
   knownTeams: List<String>,
@@ -310,72 +319,16 @@ fun captureAndScanFrame(
   onError: (String) -> Unit,
 ) {
   if (handle == null) {
-    onError("Camera is still initializing. Try again or use System Camera.")
+    onError("Camera is still initializing. Wait a moment or use From Photo.")
     return
   }
 
-  val cap = handle.imageCapture
-  if (cap == null) {
-    scanPreviewBitmapFallback(
-      previewView = handle.previewView,
-      recognizer = recognizer,
-      knownTeams = knownTeams,
-      onResult = onResult,
-      onError = onError,
-    )
-    return
-  }
-
-  val mainExecutor = ContextCompat.getMainExecutor(context)
-  cap.takePicture(
-    mainExecutor,
-    object : ImageCapture.OnImageCapturedCallback() {
-      override fun onCaptureSuccess(imageProxy: ImageProxy) {
-        val mediaImage = imageProxy.image
-        if (mediaImage == null) {
-          imageProxy.close()
-          scanPreviewBitmapFallback(handle.previewView, recognizer, knownTeams, onResult, onError)
-          return
-        }
-        try {
-          val input = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
-          recognizer.process(input)
-            .addOnSuccessListener { visionText ->
-              val raw = visionText.text
-              onResult(FixtureOcrParser.parse(raw, knownTeams), raw)
-            }
-            .addOnFailureListener {
-              scanPreviewBitmapFallback(handle.previewView, recognizer, knownTeams, onResult, onError)
-            }
-            .addOnCompleteListener {
-              imageProxy.close()
-            }
-        } catch (_: Throwable) {
-          imageProxy.close()
-          scanPreviewBitmapFallback(handle.previewView, recognizer, knownTeams, onResult, onError)
-        }
-      }
-
-      override fun onError(exception: ImageCaptureException) {
-        Log.w(TAG, "ImageCapture failed; trying PreviewView bitmap fallback", exception)
-        scanPreviewBitmapFallback(handle.previewView, recognizer, knownTeams, onResult, onError)
-      }
-    },
-  )
-}
-
-private fun scanPreviewBitmapFallback(
-  previewView: PreviewView,
-  recognizer: TextRecognizer,
-  knownTeams: List<String>,
-  onResult: (ScannedFixture?, String) -> Unit,
-  onError: (String) -> Unit,
-) {
-  val bmp: Bitmap? = runCatching { previewView.bitmap }.getOrNull()
+  val bmp: Bitmap? = runCatching { handle.previewView.bitmap }.getOrNull()
   if (bmp == null) {
-    onError("Could not capture preview frame. Try System Camera or From Photo.")
+    onError("Preview frame not ready yet. Try Restart Camera, From Photo, or Paste Match.")
     return
   }
+
   val input = InputImage.fromBitmap(bmp, 0)
   recognizer.process(input)
     .addOnSuccessListener { visionText ->
@@ -395,35 +348,27 @@ fun runOcrOnUri(
   onResult: (ScannedFixture?, String) -> Unit,
   onError: (String) -> Unit,
 ) {
-  try {
-    val input = InputImage.fromFilePath(context, uri)
-    recognizer.process(input)
-      .addOnSuccessListener { visionText ->
-        val raw = visionText.text
-        onResult(FixtureOcrParser.parse(raw, knownTeams), raw)
+  val input = runCatching {
+    InputImage.fromFilePath(context, uri)
+  }.getOrElse {
+    runCatching {
+      context.contentResolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream)?.let { bmp -> InputImage.fromBitmap(bmp, 0) }
       }
-      .addOnFailureListener { e ->
-        onError(e.localizedMessage ?: "Failed to scan image.")
-      }
-  } catch (e: Exception) {
-    onError(e.localizedMessage ?: "Could not open image.")
+    }.getOrNull()
   }
-}
 
-fun createTempCameraScanUri(context: Context): Uri {
-  val dir = File(context.cacheDir, "camera_scans").apply { mkdirs() }
-  val file = File(dir, "fixture_scan_${System.currentTimeMillis()}.jpg")
-  return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-}
+  if (input == null) {
+    onError("Could not open selected image.")
+    return
+  }
 
-fun unbindCameraProvider(context: Context, onUnbound: () -> Unit) {
-  val future = ProcessCameraProvider.getInstance(context)
-  val mainExecutor = ContextCompat.getMainExecutor(context)
-  future.addListener(
-    {
-      runCatching { future.get().unbindAll() }
-      onUnbound()
-    },
-    mainExecutor,
-  )
+  recognizer.process(input)
+    .addOnSuccessListener { visionText ->
+      val raw = visionText.text
+      onResult(FixtureOcrParser.parse(raw, knownTeams), raw)
+    }
+    .addOnFailureListener { e ->
+      onError(e.localizedMessage ?: "Failed to scan image.")
+    }
 }

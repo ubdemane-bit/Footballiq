@@ -1,13 +1,13 @@
 package com.example.ui.screens
 
 import android.Manifest
-import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -31,10 +31,10 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Dataset
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -48,6 +48,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,6 +59,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +74,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.engine.FixtureOcrParser
 import com.example.engine.FootballIqModel
 import com.example.engine.MathUtils
 import com.example.engine.PredictionOutcome
@@ -82,9 +85,7 @@ import com.example.ui.components.ConfidenceBadge
 import com.example.ui.components.ProbabilitySegmentedBar
 import com.example.ui.components.ScannerReticleOverlay
 import com.example.ui.components.captureAndScanFrame
-import com.example.ui.components.createTempCameraScanUri
 import com.example.ui.components.runOcrOnUri
-import com.example.ui.components.unbindCameraProvider
 import com.example.ui.theme.MonoMetricLarge
 import com.example.ui.theme.MonoMetricMedium
 import com.example.ui.theme.MonoMetricSmall
@@ -139,9 +140,8 @@ fun ScanMatchScreen(
   var preferBackCamera by remember { mutableStateOf(true) }
   var cameraRetryNonce by remember { mutableIntStateOf(0) }
   var boundHandle by remember { mutableStateOf<BoundCameraHandle?>(null) }
-  var pendingSystemCameraUri by remember { mutableStateOf<Uri?>(null) }
-  var isSystemCameraActive by remember { mutableStateOf(false) }
-  var pendingSystemCameraAfterPermission by remember { mutableStateOf(false) }
+  var showPasteInput by rememberSaveable { mutableStateOf(false) }
+  var pastedFixtureText by rememberSaveable { mutableStateOf("") }
 
   val handleOcrUriResult: (Uri?) -> Unit = { uri ->
     if (uri != null) {
@@ -159,7 +159,7 @@ fun ScanMatchScreen(
             scannedFixture = fixture
             isLiveAutoScan = false
           } else {
-            scanError = "Could not detect two teams in that image. Try a clearer fixture card or scoreboard."
+            scanError = "Could not detect two teams in that image. Try a clearer fixture card or paste the match text below."
           }
         },
         onError = { msg ->
@@ -176,64 +176,28 @@ fun ScanMatchScreen(
     handleOcrUriResult(uri)
   }
 
-  val systemCameraLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.TakePicture(),
-  ) { success: Boolean ->
-    isSystemCameraActive = false
-    val uri = pendingSystemCameraUri
-    pendingSystemCameraUri = null
-    if (success && uri != null) {
-      handleOcrUriResult(uri)
-    }
-  }
-
-  val launchSystemCameraDirect: () -> Unit = {
-    scanError = null
-    torchEnabled = false
-    boundHandle = null
-    isSystemCameraActive = true
-    unbindCameraProvider(context) {
-      runCatching {
-        val uri = createTempCameraScanUri(context)
-        pendingSystemCameraUri = uri
-        systemCameraLauncher.launch(uri)
-      }.onFailure { err ->
-        isSystemCameraActive = false
-        pendingSystemCameraUri = null
-        scanError = when (err) {
-          is SecurityException -> "Camera permission is required to open the system camera. Enable permission or pick a screenshot below."
-          is ActivityNotFoundException -> "No system camera app found on this device. Use 'From Photo' below."
-          else -> err.localizedMessage ?: "Unable to launch system camera."
-        }
-      }
-    }
-  }
-
   val permissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestPermission(),
   ) { granted ->
     hasCameraPermission = granted
-    if (granted && pendingSystemCameraAfterPermission) {
-      pendingSystemCameraAfterPermission = false
-      launchSystemCameraDirect()
+    if (!granted) {
+      scanError = "Camera permission was denied. You can still scan a screenshot via 'From Photo' or paste a fixture below."
     } else {
-      pendingSystemCameraAfterPermission = false
-      if (!granted) {
-        scanError = "Camera permission is required to open the camera. You can still scan a screenshot using 'Scan Fixture Screenshot' below."
-      }
+      scanError = null
     }
   }
 
-  val launchSystemCamera: () -> Unit = {
-    val grantedNow = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-      PackageManager.PERMISSION_GRANTED
-    hasCameraPermission = grantedNow
-    if (grantedNow) {
-      launchSystemCameraDirect()
-    } else {
-      pendingSystemCameraAfterPermission = true
+  val parsePastedMatch: () -> Unit = {
+    val trimmed = pastedFixtureText.trim()
+    val parsed = FixtureOcrParser.parse(trimmed, knownTeams)
+    if (parsed != null) {
+      scannedFixture = parsed
+      lastOcrPreview = trimmed.take(160)
       scanError = null
-      permissionLauncher.launch(Manifest.permission.CAMERA)
+      isLiveAutoScan = false
+      showPasteInput = false
+    } else {
+      scanError = "Could not match two clubs from that text. Try a format like 'Arsenal vs Chelsea'."
     }
   }
 
@@ -283,7 +247,7 @@ fun ScanMatchScreen(
       }
     }
 
-    // Viewfinder Card
+    // In-App Viewfinder Card
     Card(
       colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
       shape = RoundedCornerShape(20.dp),
@@ -307,7 +271,7 @@ fun ScanMatchScreen(
               color = MaterialTheme.colorScheme.primary,
             )
             Text(
-              text = "Point at a match poster, TV banner, or fixture list",
+              text = "Point at a match poster, TV banner, or pick a screenshot",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -359,7 +323,7 @@ fun ScanMatchScreen(
               .clip(RoundedCornerShape(16.dp))
               .background(Color.Black),
           ) {
-            if (isScreenActive && !isSystemCameraActive) {
+            if (isScreenActive) {
               CameraScannerPreview(
                 recognizer = recognizer,
                 knownTeams = knownTeams,
@@ -409,8 +373,8 @@ fun ScanMatchScreen(
                 text = when {
                   isProcessingImage -> "Scanning frame..."
                   scannedFixture != null -> "Match locked: ${scannedFixture!!.homeTeam} vs ${scannedFixture!!.awayTeam}"
-                  boundHandle == null -> "Initializing camera viewfinder..."
-                  else -> "$lensLabel camera ready · Point at 'Team A vs Team B'"
+                  boundHandle == null -> "Initializing in-app camera..."
+                  else -> "$lensLabel camera ready · Tap to focus or Capture"
                 },
                 style = MonoMetricSmall,
                 color = Color.White,
@@ -428,7 +392,6 @@ fun ScanMatchScreen(
                 isProcessingImage = true
                 scanError = null
                 captureAndScanFrame(
-                  context = context,
                   handle = boundHandle,
                   recognizer = recognizer,
                   knownTeams = knownTeams,
@@ -439,7 +402,7 @@ fun ScanMatchScreen(
                       scannedFixture = fixture
                       isLiveAutoScan = false
                     } else {
-                      scanError = "No match pair recognized in captured photo. Try aligning the two team names inside the brackets."
+                      scanError = "No match pair detected in camera frame. Try From Photo or Paste Match below."
                     }
                   },
                   onError = { msg ->
@@ -503,13 +466,12 @@ fun ScanMatchScreen(
               Text("Restart Camera")
             }
             TextButton(
-              onClick = launchSystemCamera,
-              enabled = !isProcessingImage,
-              modifier = Modifier.minimumInteractiveComponentSize().testTag("system_camera_button"),
+              onClick = { showPasteInput = !showPasteInput },
+              modifier = Modifier.minimumInteractiveComponentSize().testTag("toggle_paste_fixture_button"),
             ) {
-              Icon(Icons.Filled.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+              Icon(Icons.Filled.EditNote, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(modifier = Modifier.width(6.dp))
-              Text("Use System Camera")
+              Text(if (showPasteInput) "Hide Text Input" else "Paste / Type Match")
             }
           }
         } else {
@@ -542,7 +504,7 @@ fun ScanMatchScreen(
               textAlign = TextAlign.Center,
             )
             Text(
-              text = "Grant camera access to scan match posters, TV banners, or fixture tables on-device, use the system camera, or pick an existing screenshot.",
+              text = "Grant camera access to use the live in-app OCR viewfinder, or scan an existing fixture screenshot or pasted text without camera permission.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
               textAlign = TextAlign.Center,
@@ -559,17 +521,6 @@ fun ScanMatchScreen(
               Text("Enable Camera Scanner")
             }
             OutlinedButton(
-              onClick = launchSystemCamera,
-              modifier = Modifier
-                .fillMaxWidth()
-                .minimumInteractiveComponentSize()
-                .testTag("system_camera_fallback_button"),
-            ) {
-              Icon(Icons.Filled.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(modifier = Modifier.width(8.dp))
-              Text("Use System Camera")
-            }
-            OutlinedButton(
               onClick = {
                 photoPickerLauncher.launch(
                   PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -583,6 +534,50 @@ fun ScanMatchScreen(
               Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(modifier = Modifier.width(8.dp))
               Text("Scan Fixture Screenshot")
+            }
+            TextButton(
+              onClick = { showPasteInput = !showPasteInput },
+              modifier = Modifier.minimumInteractiveComponentSize().testTag("toggle_paste_fallback_button"),
+            ) {
+              Icon(Icons.Filled.EditNote, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(if (showPasteInput) "Hide Text Input" else "Paste / Type Match")
+            }
+          }
+        }
+
+        AnimatedVisibility(visible = showPasteInput) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(12.dp))
+              .background(MaterialTheme.colorScheme.surfaceContainerLow)
+              .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text(
+              text = "PASTE OR TYPE FIXTURE TEXT",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.primary,
+            )
+            OutlinedTextField(
+              value = pastedFixtureText,
+              onValueChange = { pastedFixtureText = it },
+              placeholder = { Text("e.g. Arsenal vs Chelsea") },
+              singleLine = true,
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("paste_fixture_input"),
+            )
+            Button(
+              onClick = parsePastedMatch,
+              enabled = pastedFixtureText.isNotBlank(),
+              modifier = Modifier
+                .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+                .testTag("parse_pasted_fixture_button"),
+            ) {
+              Text("Detect Match & Predict")
             }
           }
         }
