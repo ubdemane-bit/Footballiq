@@ -1,4 +1,4 @@
-name: Android Release
+name: Android APK Build
 
 on:
   push:
@@ -29,45 +29,8 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Verify signing secrets and decode release keystore
-        env:
-          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
-          STORE_PW: ${{ secrets.STORE_PASSWORD }}
-          KEY_PW: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PW" ] && [ -n "$KEY_PW" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > my-upload-key.jks
-            echo "STORE_PASSWORD=$STORE_PW" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=$KEY_PW" >> "$GITHUB_ENV"
-            echo "Signing with the repository release keystore."
-          else
-            STORE_PW="$(openssl rand -hex 24)"
-            KEY_PW="$(openssl rand -hex 24)"
-            keytool -genkeypair -v \
-              -keystore my-upload-key.jks \
-              -alias upload \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -storepass "$STORE_PW" \
-              -keypass "$KEY_PW" \
-              -dname "CN=Football IQ, OU=Mobile, O=Football IQ, L=Unknown, ST=Unknown, C=US"
-            echo "STORE_PASSWORD=$STORE_PW" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=$KEY_PW" >> "$GITHUB_ENV"
-            echo "Signing with an ephemeral release keystore (valid for this build only)."
-          fi
-          echo "KEYSTORE_PATH=${{ github.workspace }}/my-upload-key.jks" >> "$GITHUB_ENV"
-
-      - name: Build signed Release APK & AAB
-        env:
-          KEYSTORE_PATH: ${{ env.KEYSTORE_PATH }}
-          STORE_PASSWORD: ${{ env.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ env.KEY_PASSWORD }}
-        run: ./gradlew assembleRelease bundleRelease --no-configuration-cache
-
-      - name: Clean up decoded keystore
-        if: always()
-        run: rm -f my-upload-key.jks
+      - name: Build unsigned Release APK
+        run: ./gradlew assembleRelease --no-configuration-cache
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -75,7 +38,6 @@ jobs:
           name: football-iq-release
           path: |
             app/build/outputs/apk/release/*.apk
-            app/build/outputs/bundle/release/*.aab
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -84,4 +46,3 @@ jobs:
           generate_release_notes: true
           files: |
             app/build/outputs/apk/release/*.apk
-            app/build/outputs/bundle/release/*.aab
