@@ -14,4 +14,5 @@
     <string name="import_api_data">Plug Football API</string>
     <string name="add_match">Add Match</string>
     <string name="load_sample_season">Load 132-Match Dataset</string>
+    <string name="default_web_client_id"></string>
 </resources>
